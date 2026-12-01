@@ -1,0 +1,157 @@
+import { pool, q, one, col } from "../config/db.js";
+import { ApiError } from "../middleware/auth.js";
+import { hashClave } from "./auth.js";
+import { generarClave, validarClave } from "./seguridad.js";
+import { str, idDe, estadoBimestre, profesoresLista } from "./utils.js";
+
+const cap = (s) => s.toLowerCase().replace(/(^|\s)\S/g, (l) => l.toUpperCase());
+const ddmm = (iso) => String(iso).slice(0, 10).split("-").reverse().join("/");
+
+export async function dirBimestres() {
+  const rows = await q("SELECT id, nombre, habilitado, fecha_inicio, fecha_fin FROM bimestres ORDER BY id");
+  return {
+    bimestres: rows.map((b) => ({
+      id: b.id, nombre: cap(b.nombre), habilitado: Boolean(b.habilitado), estado: estadoBimestre(b),
+      inicio: ddmm(b.fecha_inicio), fin: ddmm(b.fecha_fin),
+    })),
+  };
+}
+
+export async function setBimestre(p) {
+  const nombre = str(p.nombre).toUpperCase();
+  await idDe("bimestres", nombre, "Bimestre no existe.");
+  const h = ["1", "true"].includes(str(p.habilitado)) ? 1 : 0;
+  await q("UPDATE bimestres SET habilitado=? WHERE nombre=?", [h, nombre]);
+  return { mensaje: h ? "Bimestre habilitado." : "Bimestre deshabilitado." };
+}
+
+export async function dirAulas() {
+  const aulas = {};
+  for (const s of await col("SELECT nombre FROM salones ORDER BY nombre")) aulas[s] = [];
+  for (const x of await q(
+    `SELECT a.id, a.nombre, s.nombre salon,
+            GROUP_CONCAT(DISTINCT c.nombre ORDER BY c.nombre SEPARATOR ', ') cursos
+       FROM alumnos a
+       JOIN salones s ON s.id=a.salon_id
+       LEFT JOIN matriculas m ON m.alumno_id=a.id
+       LEFT JOIN cursos c ON c.id=m.curso_id
+      WHERE a.activo=1
+      GROUP BY a.id, a.nombre, s.nombre
+      ORDER BY s.nombre, a.nombre`
+  ))
+    aulas[x.salon].push({
+      id: x.id,
+      nombre: x.nombre,
+      codigo: "AL-" + String(x.id).padStart(3, "0"),
+      aula: x.salon,
+      cursos: x.cursos ? x.cursos.split(", ").filter(Boolean) : [],
+    });
+  return { aulas };
+}
+
+export async function dirProfesores() {
+  return { profesores: await profesoresLista() };
+}
+
+export async function dirCursos() {
+  const cursos = [];
+  for (const c of await q("SELECT id, nombre, area, horas FROM cursos ORDER BY nombre")) {
+    const pf = await one("SELECT profesor_id FROM profesor_curso WHERE curso_id=? LIMIT 1", [c.id]);
+    cursos.push({ id: c.id, nombre: c.nombre, area: c.area, horas: c.horas, profesor_id: pf ? pf.profesor_id : null });
+  }
+  return { cursos };
+}
+
+export async function dirGuardarCurso(p) {
+  const cid = Number(p.curso_id);
+  if (!(await one("SELECT 1 x FROM cursos WHERE id=?", [cid]))) throw new ApiError("Curso no existe.");
+  const horas = Math.max(1, Math.min(20, Number(p.horas) || 3));
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("UPDATE cursos SET horas=? WHERE id=?", [horas, cid]);
+    if (str(p.area) !== "") await conn.query("UPDATE cursos SET area=? WHERE id=?", [str(p.area), cid]);
+    await conn.query("DELETE FROM profesor_curso WHERE curso_id=?", [cid]);
+    if (Number(p.profesor_id) > 0) await conn.query("INSERT INTO profesor_curso(profesor_id,curso_id) VALUES(?,?)", [Number(p.profesor_id), cid]);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: "Curso actualizado." };
+}
+
+export async function dirProfCurso(p) {
+  const pid = Number(p.profesor_id);
+  if (!(await one("SELECT 1 x FROM profesores WHERE id=?", [pid]))) throw new ApiError("Profesor no existe.");
+  const nombre = str(p.curso);
+  if (p.accion === "add") {
+    if (!nombre) throw new ApiError("Escribe el nombre del curso.");
+    await q("INSERT IGNORE INTO cursos(nombre) VALUES(?)", [nombre]);
+    const cid = await idDe("cursos", nombre, "Curso no existe.");
+    await q("INSERT IGNORE INTO profesor_curso(profesor_id,curso_id) VALUES(?,?)", [pid, cid]);
+  } else {
+    const cid = await idDe("cursos", nombre, "Curso no existe.");
+    await q("DELETE FROM profesor_curso WHERE profesor_id=? AND curso_id=?", [pid, cid]);
+  }
+  return { mensaje: "Cursos del profesor actualizados.", profesores: await profesoresLista() };
+}
+
+// Crea un profesor nuevo (usuario = correo). Clave inicial: profesor2026
+export async function dirAgregarProfesor(p) {
+  const nombre = str(p.nombre), email = str(p.email).toLowerCase();
+  if (!nombre || !email) throw new ApiError("Completa el nombre y el correo.");
+  if (await one("SELECT 1 x FROM profesores WHERE usuario=? OR email=?", [email, email])) throw new ApiError("Ya existe un profesor con ese correo.");
+  const lista = (v) => {
+    if (Array.isArray(v)) return v;
+    try { const j = JSON.parse(v); return Array.isArray(j) ? j : [String(j)]; } catch { return str(v) ? str(v).split(",").map(str) : []; }
+  };
+  const cursos = lista(p.cursos), aulas = lista(p.aula ?? p.salones);
+  const clave = str(p.clave) ? validarClave(str(p.clave)) : generarClave();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [ins] = await conn.query("INSERT INTO profesores(usuario,clave_hash,nombre_completo,email) VALUES(?,?,?,?)", [email, hashClave(clave), nombre, email]);
+    for (const c of cursos) {
+      const cu = await one("SELECT id FROM cursos WHERE nombre=?", [c], conn);
+      if (cu) await conn.query("INSERT IGNORE INTO profesor_curso(profesor_id,curso_id) VALUES(?,?)", [ins.insertId, cu.id]);
+    }
+    for (const a of aulas) {
+      const s = await one("SELECT id FROM salones WHERE nombre=?", [a], conn);
+      if (s) await conn.query("INSERT IGNORE INTO profesor_salon(profesor_id,salon_id) VALUES(?,?)", [ins.insertId, s.id]);
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: `Profesor creado. Usuario: ${email} · Clave inicial: ${clave} (anótala: no se vuelve a mostrar)`, profesores: await profesoresLista() };
+}
+
+export async function dirResumen() {
+  const act = await one("SELECT id FROM bimestres WHERE habilitado=1 ORDER BY id DESC LIMIT 1");
+  const prom = act
+    ? (await one("SELECT AVG(n.nota) p FROM notas n JOIN evaluaciones e ON e.id=n.evaluacion_id WHERE e.bimestre_id=? AND n.sin_nota=0", [act.id])).p
+    : null;
+  const c = async (t, w = "") => (await one(`SELECT COUNT(*) c FROM ${t} ${w}`)).c;
+  return {
+    alumnos: await c("alumnos", "WHERE activo=1"), aulas: await c("salones"), profesores: await c("profesores"), cursos: await c("cursos"),
+    promedio_general: prom === null ? null : Math.round(Number(prom) * 10) / 10,
+  };
+}
+
+export async function dirPromedios() {
+  const bimestres = {};
+  for (const r of await q("SELECT b.nombre, AVG(n.nota) p FROM bimestres b LEFT JOIN evaluaciones e ON e.bimestre_id=b.id LEFT JOIN notas n ON n.evaluacion_id=e.id AND n.sin_nota=0 GROUP BY b.id,b.nombre ORDER BY b.id"))
+    bimestres[r.nombre] = r.p === null ? null : Math.round(Number(r.p) * 10) / 10;
+  const detalle = (
+    await q(`SELECT b.nombre bim, c.nombre curso, s.nombre aula, AVG(n.nota) p FROM notas n JOIN evaluaciones e ON e.id=n.evaluacion_id
+              JOIN bimestres b ON b.id=e.bimestre_id JOIN cursos c ON c.id=e.curso_id JOIN salones s ON s.id=e.salon_id
+             WHERE n.sin_nota=0 GROUP BY b.id,c.id,s.id`)
+  ).map((r) => ({ bimestre: r.bim, curso: r.curso, aula: r.aula, promedio: Math.round(Number(r.p) * 10) / 10 }));
+  return { bimestres, detalle };
+}

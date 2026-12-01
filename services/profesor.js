@@ -1,0 +1,230 @@
+import { pool, q, one, col } from "../config/db.js";
+import { ApiError } from "../middleware/auth.js";
+import { hashClave, cursosYSalonesDe } from "./auth.js";
+import { generarClave } from "./seguridad.js";
+import {
+  str, mayus, fmtNota, parseNota, parseFecha, idDe, exigirBimestreAbierto, alumnoPorNombre, slug, notasDeAlumno,
+} from "./utils.js";
+
+// ---- permisos: un profesor solo trabaja en SUS cursos y salones; el director en todos ----
+async function exigirCursoYSalon(user, cursoId, salonId) {
+  if (user.role === "director") return;
+  const c = await one("SELECT 1 x FROM profesor_curso WHERE profesor_id=? AND curso_id=?", [user.id, cursoId]);
+  const s = await one("SELECT 1 x FROM profesor_salon WHERE profesor_id=? AND salon_id=?", [user.id, salonId]);
+  if (!c || !s) throw new ApiError("No tienes permiso para este curso o salón.", 403);
+}
+
+export async function getConfig(p, user) {
+  const bimestres = (
+    await q("SELECT nombre, habilitado, DATE_FORMAT(fecha_inicio,'%d/%m/%Y') inicio, DATE_FORMAT(fecha_fin,'%d/%m/%Y') fin FROM bimestres ORDER BY id")
+  ).map((b) => ({ ...b, habilitado: Boolean(b.habilitado) }));
+  if (user.role === "admin") return { bimestres, ...(await cursosYSalonesDe(user.id)) };
+  return {
+    bimestres,
+    cursos: await col("SELECT nombre FROM cursos ORDER BY nombre"),
+    salones: await col("SELECT nombre FROM salones ORDER BY nombre"),
+  };
+}
+
+export async function getAlumnos(p) {
+  const salon = str(p.salon), curso = str(p.curso);
+  const alumnos = curso === ""
+    ? await col("SELECT a.nombre FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE s.nombre=? AND a.activo=1 ORDER BY a.nombre", [salon])
+    : await col(
+        `SELECT a.nombre FROM alumnos a JOIN salones s ON s.id=a.salon_id JOIN matriculas m ON m.alumno_id=a.id
+          JOIN cursos c ON c.id=m.curso_id WHERE s.nombre=? AND c.nombre=? AND a.activo=1 ORDER BY a.nombre`,
+        [salon, curso]
+      );
+  return { alumnos };
+}
+
+export async function getAlumnosPorSalon() {
+  const salones = {};
+  for (const s of await col("SELECT nombre FROM salones ORDER BY nombre")) salones[s] = [];
+  for (const x of await q("SELECT a.nombre, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.activo=1 ORDER BY a.nombre")) salones[x.salon].push(x.nombre);
+  return { salones };
+}
+
+export async function datosNotasBim(bimestre, salon, curso) {
+  const bimId = await idDe("bimestres", str(bimestre), "Bimestre no existe.");
+  const salId = await idDe("salones", str(salon), "Salón no existe.");
+  const curId = await idDe("cursos", str(curso), "Curso no existe.");
+  const ev = await q(
+    "SELECT id, tipo, DATE_FORMAT(fecha,'%d/%m') f FROM evaluaciones WHERE bimestre_id=? AND salon_id=? AND curso_id=? ORDER BY orden, id",
+    [bimId, salId, curId]
+  );
+  const columnas = ev.map((e) => `${e.tipo} ${e.f}`);
+  const col_indices = ev.map((e) => e.id);
+  const pos = new Map(ev.map((e, i) => [e.id, i]));
+  const notas = {};
+  for (const n of await col("SELECT a.nombre FROM alumnos a JOIN matriculas m ON m.alumno_id=a.id WHERE a.salon_id=? AND m.curso_id=? AND a.activo=1 ORDER BY a.nombre", [salId, curId]))
+    notas[n] = ev.map(() => "");
+  if (ev.length) {
+    for (const r of await q(
+      "SELECT a.nombre, n.evaluacion_id, n.nota, n.sin_nota FROM notas n JOIN alumnos a ON a.id=n.alumno_id WHERE n.evaluacion_id IN (?)",
+      [col_indices]
+    ))
+      if (notas[r.nombre]) notas[r.nombre][pos.get(r.evaluacion_id)] = fmtNota(r.nota, r.sin_nota);
+  }
+  return { columnas, col_indices, notas };
+}
+
+export async function getNotasBim(p, user) {
+  if (user.role === "admin") await exigirCursoYSalon(user, await idDe("cursos", str(p.curso), "Curso no existe."), await idDe("salones", str(p.salon), "Salón no existe."));
+  return datosNotasBim(p.bimestre, p.salon, p.curso);
+}
+
+export async function getInforme(p) {
+  const alId = await alumnoPorNombre(p.alumno, p.salon);
+  const rows = await q(
+    `SELECT c.nombre curso, AVG(n.nota) prom FROM matriculas m JOIN cursos c ON c.id=m.curso_id
+       LEFT JOIN evaluaciones e ON e.curso_id=c.id AND e.salon_id=(SELECT salon_id FROM alumnos WHERE id=?)
+            AND e.bimestre_id=(SELECT id FROM bimestres WHERE nombre=?)
+       LEFT JOIN notas n ON n.evaluacion_id=e.id AND n.alumno_id=m.alumno_id AND n.sin_nota=0
+      WHERE m.alumno_id=? GROUP BY c.id, c.nombre ORDER BY c.nombre`,
+    [alId, str(p.bimestre), alId]
+  );
+  const detalles = (await notasDeAlumno(alId)).find((b) => b.nombre === str(p.bimestre).toUpperCase())?.cursos || [];
+  const cursos = rows.map((r) => {
+    const detalle = detalles.find((c) => c.curso === r.curso);
+    return {
+      curso: r.curso,
+      promedio: r.prom === null ? null : Number(r.prom).toFixed(1),
+      notas: detalle?.notas || { PC: [], TAREA: [], ACTITUD: [], EXAMEN: [] },
+      promedios: detalle?.promedios || {},
+    };
+  });
+  const vals = cursos.filter((c) => c.promedio !== null).map((c) => Number(c.promedio));
+  return { cursos, promedio_general: vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : null };
+}
+
+const TIPOS = ["PC", "EP", "EF", "ACTITUD", "TAREA", "EXAMEN"];
+
+export async function guardarNotas(p, user) {
+  await exigirBimestreAbierto(str(p.bimestre));
+  const bimId = await idDe("bimestres", str(p.bimestre), "Bimestre no existe.");
+  const salId = await idDe("salones", str(p.salon), "Salón no existe.");
+  const curId = await idDe("cursos", str(p.curso), "Curso no existe.");
+  await exigirCursoYSalon(user, curId, salId);
+  const tipo = mayus(str(p.tipo));
+  if (!TIPOS.includes(tipo)) throw new ApiError("Tipo de evaluación inválido.");
+  const fecha = parseFecha(p.fecha);
+  let datos;
+  try { datos = typeof p.datos === "string" ? JSON.parse(p.datos) : p.datos; } catch { datos = null; }
+  if (!Array.isArray(datos)) throw new ApiError("Datos de notas inválidos.");
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const { o } = await one("SELECT COALESCE(MAX(orden),0)+1 o FROM evaluaciones WHERE bimestre_id=? AND salon_id=? AND curso_id=?", [bimId, salId, curId], conn);
+    const [ins] = await conn.query("INSERT INTO evaluaciones(bimestre_id,salon_id,curso_id,tipo,fecha,orden) VALUES(?,?,?,?,?,?)", [bimId, salId, curId, tipo, fecha, o]);
+    let n = 0;
+    for (const d of datos) {
+      const al = await one("SELECT id FROM alumnos WHERE nombre=? AND salon_id=?", [str(d.alumno), salId], conn);
+      if (!al) continue;
+      const [nota, sn] = parseNota(d.nota);
+      if (nota === null && !sn) continue; // vacío: no se guarda
+      await conn.query("INSERT INTO notas(evaluacion_id,alumno_id,nota,sin_nota) VALUES(?,?,?,?)", [ins.insertId, al.id, nota, sn]);
+      n++;
+    }
+    await conn.commit();
+    return { mensaje: `Evaluación ${tipo} guardada (${n} notas).` };
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function editarNota(p, user) {
+  await exigirBimestreAbierto(str(p.bimestre));
+  const salId = await idDe("salones", str(p.salon), "Salón no existe.");
+  const alId = await alumnoPorNombre(p.alumno, p.salon);
+  const ev = await one(
+    `SELECT e.id, e.curso_id FROM evaluaciones e JOIN bimestres b ON b.id=e.bimestre_id JOIN cursos c ON c.id=e.curso_id
+      WHERE e.id=? AND b.nombre=? AND e.salon_id=? AND c.nombre=?`,
+    [Number(p.col_idx), str(p.bimestre), salId, str(p.curso)]
+  );
+  if (!ev) throw new ApiError("Evaluación no encontrada.");
+  await exigirCursoYSalon(user, ev.curso_id, salId);
+  const [nota, sn] = parseNota(p.nueva_nota);
+  if (nota === null && !sn) await q("DELETE FROM notas WHERE evaluacion_id=? AND alumno_id=?", [ev.id, alId]);
+  else
+    await q(
+      "INSERT INTO notas(evaluacion_id,alumno_id,nota,sin_nota) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE nota=VALUES(nota), sin_nota=VALUES(sin_nota)",
+      [ev.id, alId, nota, sn]
+    );
+  return { mensaje: "Nota actualizada." };
+}
+
+export async function agregarAlumno(p) {
+  const nombre = mayus(str(p.alumno)).replace(/\s+/g, " ");
+  if (!nombre || !str(p.salon)) throw new ApiError("Nombre y salón son obligatorios.");
+  const salId = await idDe("salones", mayus(str(p.salon)), "El salón no existe.");
+  if (await one("SELECT 1 x FROM alumnos WHERE nombre=?", [nombre])) throw new ApiError("Ese alumno ya existe.");
+  const w = nombre.split(" ").map(slug);
+  const base = `${w[0]}.${w[2] ?? w[1] ?? "x"}`;
+  let u = base, k = 2;
+  while (await one("SELECT 1 x FROM alumnos WHERE usuario=?", [u])) u = base + k++;
+  const claveInicial = generarClave();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [ins] = await conn.query("INSERT INTO alumnos(nombre,usuario,clave_hash,salon_id,tutor) VALUES(?,?,?,?,?)", [nombre, u, hashClave(claveInicial), salId, mayus(str(p.tutor))]);
+    await conn.query(
+      "INSERT IGNORE INTO matriculas(alumno_id,curso_id) SELECT DISTINCT ?, m.curso_id FROM matriculas m JOIN alumnos a ON a.id=m.alumno_id WHERE a.salon_id=?",
+      [ins.insertId, salId]
+    );
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: `Alumno agregado. Usuario: ${u} · Clave inicial: ${claveInicial} (anótala: no se vuelve a mostrar)`, usuario: u };
+}
+
+// ---------- ASISTENCIA ----------
+export async function getAsistenciaDia(p) {
+  const fecha = parseFecha(p.fecha);
+  const salon = str(p.salon);
+  const args = [fecha];
+  let w = "a.activo=1";
+  if (salon !== "" && mayus(salon) !== "TODOS") { w += " AND s.nombre=?"; args.push(salon); }
+  const alumnos = await q(
+    `SELECT a.nombre, s.nombre salon, COALESCE(x.estado,'') estado FROM alumnos a JOIN salones s ON s.id=a.salon_id
+       LEFT JOIN asistencia x ON x.alumno_id=a.id AND x.fecha=? WHERE ${w} ORDER BY s.nombre, a.nombre`,
+    args
+  );
+  return { alumnos };
+}
+
+export async function guardarAsistencia(p) {
+  const fecha = parseFecha(p.fecha);
+  let datos;
+  try { datos = typeof p.datos === "string" ? JSON.parse(p.datos) : p.datos; } catch { datos = null; }
+  if (!Array.isArray(datos)) throw new ApiError("Datos inválidos.");
+  const conn = await pool.getConnection();
+  let n = 0;
+  try {
+    await conn.beginTransaction();
+    for (const d of datos) {
+      const id = await alumnoPorNombre(d.alumno, d.salon);
+      const e = mayus(str(d.estado));
+      if (e === "") await conn.query("DELETE FROM asistencia WHERE alumno_id=? AND fecha=?", [id, fecha]);
+      else if (["P", "A", "T"].includes(e)) {
+        await conn.query("INSERT INTO asistencia(alumno_id,fecha,estado) VALUES(?,?,?) ON DUPLICATE KEY UPDATE estado=VALUES(estado)", [id, fecha, e]);
+        n++;
+      }
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: `Asistencia guardada (${n} registros).` };
+}
