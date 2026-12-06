@@ -1,3 +1,7 @@
 node_modules
 .env
+.env.*
+!.env.example
 claves_nuevas_*.csv
+*.pem
+importar.mjs

@@ -7,7 +7,13 @@ import {
 } from "./utils.js";
 
 // ---- permisos: un profesor solo trabaja en SUS cursos y salones; el director en todos ----
-async function exigirCursoYSalon(user, cursoId, salonId) {
+export async function exigirSalon(user, salonId) {
+  if (user.role === "director") return;
+  const s = await one("SELECT 1 x FROM profesor_salon WHERE profesor_id=? AND salon_id=?", [user.id, salonId]);
+  if (!s) throw new ApiError("No tienes permiso para este salón.", 403);
+}
+
+export async function exigirCursoYSalon(user, cursoId, salonId) {
   if (user.role === "director") return;
   const c = await one("SELECT 1 x FROM profesor_curso WHERE profesor_id=? AND curso_id=?", [user.id, cursoId]);
   const s = await one("SELECT 1 x FROM profesor_salon WHERE profesor_id=? AND salon_id=?", [user.id, salonId]);
@@ -26,8 +32,13 @@ export async function getConfig(p, user) {
   };
 }
 
-export async function getAlumnos(p) {
+export async function getAlumnos(p, user) {
   const salon = str(p.salon), curso = str(p.curso);
+  const salId = await idDe("salones", salon, "Salón no existe.");
+  if (user.role === "admin") {
+    if (curso === "") await exigirSalon(user, salId);
+    else await exigirCursoYSalon(user, await idDe("cursos", curso, "Curso no existe."), salId);
+  }
   const alumnos = curso === ""
     ? await col("SELECT a.nombre FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE s.nombre=? AND a.activo=1 ORDER BY a.nombre", [salon])
     : await col(
@@ -38,10 +49,17 @@ export async function getAlumnos(p) {
   return { alumnos };
 }
 
-export async function getAlumnosPorSalon() {
+export async function getAlumnosPorSalon(user) {
   const salones = {};
-  for (const s of await col("SELECT nombre FROM salones ORDER BY nombre")) salones[s] = [];
-  for (const x of await q("SELECT a.nombre, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.activo=1 ORDER BY a.nombre")) salones[x.salon].push(x.nombre);
+  const nombresSalones = user?.role === "admin"
+    ? await col("SELECT s.nombre FROM profesor_salon ps JOIN salones s ON s.id=ps.salon_id WHERE ps.profesor_id=? ORDER BY s.nombre", [user.id])
+    : await col("SELECT nombre FROM salones ORDER BY nombre");
+  for (const s of nombresSalones) salones[s] = [];
+  if (!nombresSalones.length) return { salones };
+  for (const x of await q(
+    "SELECT a.nombre, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.activo=1 AND s.nombre IN (?) ORDER BY a.nombre",
+    [nombresSalones]
+  )) salones[x.salon].push(x.nombre);
   return { salones };
 }
 
@@ -74,7 +92,10 @@ export async function getNotasBim(p, user) {
   return datosNotasBim(p.bimestre, p.salon, p.curso);
 }
 
-export async function getInforme(p) {
+export async function getInforme(p, user) {
+  if (user?.role === "admin") {
+    await exigirSalon(user, await idDe("salones", str(p.salon), "Salón no existe."));
+  }
   const alId = await alumnoPorNombre(p.alumno, p.salon);
   const rows = await q(
     `SELECT c.nombre curso, AVG(n.nota) prom FROM matriculas m JOIN cursos c ON c.id=m.curso_id
@@ -158,10 +179,11 @@ export async function editarNota(p, user) {
   return { mensaje: "Nota actualizada." };
 }
 
-export async function agregarAlumno(p) {
+export async function agregarAlumno(p, user) {
   const nombre = mayus(str(p.alumno)).replace(/\s+/g, " ");
   if (!nombre || !str(p.salon)) throw new ApiError("Nombre y salón son obligatorios.");
   const salId = await idDe("salones", mayus(str(p.salon)), "El salón no existe.");
+  if (user?.role === "admin") await exigirSalon(user, salId);
   if (await one("SELECT 1 x FROM alumnos WHERE nombre=?", [nombre])) throw new ApiError("Ese alumno ya existe.");
   const w = nombre.split(" ").map(slug);
   const base = `${w[0]}.${w[2] ?? w[1] ?? "x"}`;
@@ -187,12 +209,19 @@ export async function agregarAlumno(p) {
 }
 
 // ---------- ASISTENCIA ----------
-export async function getAsistenciaDia(p) {
+export async function getAsistenciaDia(p, user) {
   const fecha = parseFecha(p.fecha);
   const salon = str(p.salon);
   const args = [fecha];
   let w = "a.activo=1";
-  if (salon !== "" && mayus(salon) !== "TODOS") { w += " AND s.nombre=?"; args.push(salon); }
+  if (salon !== "" && mayus(salon) !== "TODOS") {
+    if (user?.role === "admin") await exigirSalon(user, await idDe("salones", salon, "Salón no existe."));
+    w += " AND s.nombre=?";
+    args.push(salon);
+  } else if (user?.role === "admin") {
+    w += " AND s.id IN (SELECT salon_id FROM profesor_salon WHERE profesor_id=?)";
+    args.push(user.id);
+  }
   const alumnos = await q(
     `SELECT a.nombre, s.nombre salon, COALESCE(x.estado,'') estado FROM alumnos a JOIN salones s ON s.id=a.salon_id
        LEFT JOIN asistencia x ON x.alumno_id=a.id AND x.fecha=? WHERE ${w} ORDER BY s.nombre, a.nombre`,
@@ -201,11 +230,17 @@ export async function getAsistenciaDia(p) {
   return { alumnos };
 }
 
-export async function guardarAsistencia(p) {
+export async function guardarAsistencia(p, user) {
   const fecha = parseFecha(p.fecha);
   let datos;
   try { datos = typeof p.datos === "string" ? JSON.parse(p.datos) : p.datos; } catch { datos = null; }
   if (!Array.isArray(datos)) throw new ApiError("Datos inválidos.");
+  if (user?.role === "admin") {
+    const salonesUnicos = [...new Set(datos.map((d) => str(d?.salon)).filter(Boolean))];
+    for (const sal of salonesUnicos) {
+      await exigirSalon(user, await idDe("salones", sal, "Salón no existe."));
+    }
+  }
   const conn = await pool.getConnection();
   let n = 0;
   try {

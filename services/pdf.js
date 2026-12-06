@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { one } from "../config/db.js";
 import { ApiError } from "../middleware/auth.js";
 import { str, alumnoPorNombre, idDe, notasDeAlumno, asistenciaDeAlumno } from "./utils.js";
-import { datosNotasBim } from "./profesor.js";
+import { datosNotasBim, exigirCursoYSalon, exigirSalon } from "./profesor.js";
 
 const NAVY = "#0F172A", SLATE = "#64748B", LINE = "#E2E8F0", BLUE = "#2563EB";
 const colorNota = (n) => (n === null || n === undefined || n === "" || isNaN(n) ? SLATE : n < 11 ? "#B91C1C" : n >= 16 ? "#0369A1" : "#15803D");
@@ -37,8 +37,10 @@ function crearPdf(opciones, dibujar) {
 function encabezado(doc, titulo, subtitulo) {
   const w = doc.page.width - 80;
   doc.rect(40, 36, w, 54).fill(NAVY);
-  const logoPath = fileURLToPath(new URL("../../frontend/src/assets/academia-logo.png", import.meta.url));
-  if (existsSync(logoPath)) {
+  const logoBackend = fileURLToPath(new URL("../assets/academia-logo.png", import.meta.url));
+  const logoFrontend = fileURLToPath(new URL("../../frontend/src/assets/academia-logo.png", import.meta.url));
+  const logoPath = existsSync(logoBackend) ? logoBackend : existsSync(logoFrontend) ? logoFrontend : null;
+  if (logoPath) {
     doc.image(logoPath, 50, 43, { width: 40, height: 40, fit: [40, 40] });
   }
   doc.fillColor("#FFFFFF").font("Helvetica-Bold").fontSize(17).text(titulo, 100, 48, { width: w - 76 });
@@ -86,10 +88,11 @@ function tabla(doc, x, y, cols, filas, { alto = 22, tamano = 9, permitirSalto = 
 // ---------------- 1) INFORME / BOLETA DE UN ALUMNO ----------------
 export async function pdfInforme(p, user) {
   let alumno;
-  if (user.role === "estudiante") alumno = await one("SELECT a.id, a.nombre, a.tutor, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.id=?", [user.id]);
+  if (user.role === "estudiante") alumno = await one("SELECT a.id, a.nombre, a.tutor, a.salon_id, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.id=?", [user.id]);
   else {
     const id = await alumnoPorNombre(p.alumno, p.salon);
-    alumno = await one("SELECT a.id, a.nombre, a.tutor, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.id=?", [id]);
+    alumno = await one("SELECT a.id, a.nombre, a.tutor, a.salon_id, s.nombre salon FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.id=?", [id]);
+    if (user.role === "admin") await exigirSalon(user, alumno.salon_id);
   }
   const bim = str(p.bimestre).toUpperCase();
   await idDe("bimestres", bim, "Bimestre no existe.");
@@ -145,8 +148,15 @@ export async function pdfInforme(p, user) {
 }
 
 // ---------------- 2) REGISTRO DE NOTAS DE UN CURSO (profesor / director) ----------------
-export async function pdfRegistro(p) {
+export async function pdfRegistro(p, user) {
   const bim = str(p.bimestre).toUpperCase(), salon = str(p.salon), curso = str(p.curso);
+  if (user?.role === "admin") {
+    await exigirCursoYSalon(
+      user,
+      await idDe("cursos", curso, "Curso no existe."),
+      await idDe("salones", salon, "Salón no existe.")
+    );
+  }
   const data = await datosNotasBim(bim, salon, curso);
   const alumnos = Object.keys(data.notas);
   const prom = (vals) => {
@@ -181,7 +191,7 @@ export async function pdfRegistro(p) {
 
 // ---------------- 3) ASISTENCIA DE UN DÍA ----------------
 export async function pdfAsistencia(p, user, getAsistenciaDia) {
-  const { alumnos } = await getAsistenciaDia(p);
+  const { alumnos } = await getAsistenciaDia(p, user);
   const nombreEstado = { P: "Presente", A: "Ausente", T: "Tardanza", "": "Pendiente" };
   const color = { P: "#15803D", A: "#B91C1C", T: "#B45309", "": SLATE };
   const total = { P: 0, A: 0, T: 0, "": 0 };

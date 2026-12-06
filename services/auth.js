@@ -8,6 +8,7 @@ import { validarClave } from "./seguridad.js";
 // Los hashes de MySQL pueden venir como $2y$ (PHP) o $2b$ (Python): bcryptjs los entiende normalizando el prefijo
 const verificar = (clave, hash) => bcrypt.compareSync(String(clave ?? ""), String(hash).replace(/^\$2[yb]\$/, "$2a$"));
 export const MAL = "Usuario o contraseña incorrectos.";
+export const CLAVE_ACTUAL_MAL = "La contraseña actual no es correcta.";
 
 export async function cursosYSalonesDe(profesorId) {
   return {
@@ -19,7 +20,7 @@ export async function cursosYSalonesDe(profesorId) {
 export async function login(p) {
   const u = await one("SELECT * FROM profesores WHERE usuario = ?", [str(p.profesor)]);
   if (!u || !verificar(p.clave, u.clave_hash)) throw new ApiError(MAL);
-  const token = firmar({ role: "admin", id: u.id, usuario: u.usuario });
+  const token = firmar({ role: "admin", id: u.id, usuario: u.usuario }, u.clave_hash);
   return { role: "admin", profesor: u.usuario, token, ...(await cursosYSalonesDe(u.id)) };
 }
 
@@ -29,14 +30,14 @@ export async function loginEst(p) {
     [str(p.usuario)]
   );
   if (!u || !verificar(p.clave, u.clave_hash)) throw new ApiError(MAL);
-  const token = firmar({ role: "estudiante", id: u.id, usuario: u.usuario });
+  const token = firmar({ role: "estudiante", id: u.id, usuario: u.usuario }, u.clave_hash);
   return { role: "estudiante", usuario: u.usuario, nombre: u.nombre, salon: u.salon, token };
 }
 
 export async function loginDir(p) {
   const u = await one("SELECT * FROM direccion WHERE usuario = ?", [str(p.usuario)]);
   if (!u || !verificar(p.clave, u.clave_hash)) throw new ApiError(MAL);
-  const token = firmar({ role: "director", id: u.id, usuario: u.usuario });
+  const token = firmar({ role: "director", id: u.id, usuario: u.usuario }, u.clave_hash);
   return { role: "director", usuario: u.usuario, nombre: u.nombre, rol: u.rol, token };
 }
 
@@ -66,7 +67,7 @@ const TABLA_POR_ROL = { estudiante: "alumnos", admin: "profesores", director: "d
 export async function cambiarClave(p, user) {
   const tabla = TABLA_POR_ROL[user.role];
   const u = await una(`SELECT id, clave_hash FROM ${tabla} WHERE id = ?`, [user.id]);
-  if (!u || !verificar(p.actual, u.clave_hash)) throw new ApiError("La contraseña actual no es correcta.");
+  if (!u || !verificar(p.actual, u.clave_hash)) throw new ApiError(CLAVE_ACTUAL_MAL);
   const nueva = validarClave(p.nueva);
   if (nueva === String(p.actual)) throw new ApiError("La nueva contraseña debe ser distinta de la actual.");
   await consulta(`UPDATE ${tabla} SET clave_hash = ? WHERE id = ?`, [hashClave(nueva), user.id]);

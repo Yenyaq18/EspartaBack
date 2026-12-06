@@ -1,4 +1,4 @@
-import { usuarioDeRequest, exigirRol, ApiError } from "../middleware/auth.js";
+import { usuarioDeRequest, exigirRol, ApiError, esProduccion } from "../middleware/auth.js";
 import * as auth from "../services/auth.js";
 import * as prof from "../services/profesor.js";
 import * as est from "../services/estudiante.js";
@@ -11,74 +11,96 @@ const PROF = ["admin", "director"]; // profesor y director
 const DIR = ["director"];
 const TODOS = ["admin", "director", "estudiante"];
 
-// acción -> [roles permitidos, función(parámetros, usuario)]
+// acción -> [roles permitidos, método HTTP permitido, función(parámetros, usuario)]
 const ACCIONES = {
-  // --- login (público) ---
-  login_auto: [PUB, (p) => auth.loginAuto(p)], // profesor, director o alumno (con límite de intentos)
-  cambiar_clave: [TODOS, auth.cambiarClave],
+  // --- login y seguridad (POST obligatorio para no exponer claves en la URL) ---
+  login_auto: [PUB, "POST", (p) => auth.loginAuto(p)],
+  cambiar_clave: [TODOS, "POST", auth.cambiarClave],
 
   // --- profesor (y director) ---
-  get_config: [PROF, prof.getConfig],
-  get_alumnos: [PROF, (p) => prof.getAlumnos(p)],
-  get_alumnos_por_salon: [PROF, () => prof.getAlumnosPorSalon()],
-  get_notas_bim: [PROF, prof.getNotasBim],
-  get_informe: [PROF, (p) => prof.getInforme(p)],
-  guardar_notas: [PROF, prof.guardarNotas],
-  editar_nota: [PROF, prof.editarNota],
-  agregar_alumno: [PROF, (p) => prof.agregarAlumno(p)],
-  get_asistencia_dia: [PROF, (p) => prof.getAsistenciaDia(p)],
-  guardar_asistencia: [PROF, (p) => prof.guardarAsistencia(p)],
+  get_config: [PROF, "GET", prof.getConfig],
+  get_alumnos: [PROF, "GET", (p, u) => prof.getAlumnos(p, u)],
+  get_alumnos_por_salon: [PROF, "GET", (_p, u) => prof.getAlumnosPorSalon(u)],
+  get_notas_bim: [PROF, "GET", prof.getNotasBim],
+  get_informe: [PROF, "GET", (p, u) => prof.getInforme(p, u)],
+  guardar_notas: [PROF, "POST", prof.guardarNotas],
+  editar_nota: [PROF, "POST", prof.editarNota],
+  agregar_alumno: [PROF, "POST", (p, u) => prof.agregarAlumno(p, u)],
+  get_asistencia_dia: [PROF, "GET", (p, u) => prof.getAsistenciaDia(p, u)],
+  guardar_asistencia: [PROF, "POST", (p, u) => prof.guardarAsistencia(p, u)],
 
   // --- estudiante (solo ve lo suyo) ---
-  get_notas: [TODOS, est.getNotas],
-  get_asist: [TODOS, est.getAsist],
-  get_todo: [TODOS, est.getTodo],
+  get_notas: [TODOS, "GET", est.getNotas],
+  get_asist: [TODOS, "GET", est.getAsist],
+  get_todo: [TODOS, "GET", est.getTodo],
 
   // --- director ---
-  dir_bimestres: [DIR, () => dir.dirBimestres()],
-  set_bimestre: [DIR, (p) => dir.setBimestre(p)],
-  dir_aulas: [DIR, () => dir.dirAulas()],
-  dir_profesores: [DIR, () => dir.dirProfesores()],
-  dir_cursos: [DIR, () => dir.dirCursos()],
-  dir_guardar_curso: [DIR, (p) => dir.dirGuardarCurso(p)],
-  dir_prof_curso: [DIR, (p) => dir.dirProfCurso(p)],
-  dir_agregar_profesor: [DIR, (p) => dir.dirAgregarProfesor(p)],
-  dir_resumen: [DIR, () => dir.dirResumen()],
-  dir_promedios: [DIR, () => dir.dirPromedios()],
+  dir_bimestres: [DIR, "GET", () => dir.dirBimestres()],
+  set_bimestre: [DIR, "POST", (p) => dir.setBimestre(p)],
+  dir_aulas: [DIR, "GET", () => dir.dirAulas()],
+  dir_profesores: [DIR, "GET", () => dir.dirProfesores()],
+  dir_cursos: [DIR, "GET", () => dir.dirCursos()],
+  dir_guardar_curso: [DIR, "POST", (p) => dir.dirGuardarCurso(p)],
+  dir_prof_curso: [DIR, "POST", (p) => dir.dirProfCurso(p)],
+  dir_agregar_profesor: [DIR, "POST", (p) => dir.dirAgregarProfesor(p)],
+  dir_resumen: [DIR, "GET", () => dir.dirResumen()],
+  dir_promedios: [DIR, "GET", () => dir.dirPromedios()],
 
   // --- PDF ---
-  pdf_informe: [TODOS, pdf.pdfInforme],
-  pdf_registro: [PROF, (p) => pdf.pdfRegistro(p)],
-  pdf_asistencia: [PROF, (p, u) => pdf.pdfAsistencia(p, u, (x) => prof.getAsistenciaDia(x))],
+  pdf_informe: [TODOS, "GET", pdf.pdfInforme],
+  pdf_registro: [PROF, "GET", (p, u) => pdf.pdfRegistro(p, u)],
+  pdf_asistencia: [PROF, "GET", (p, u) => pdf.pdfAsistencia(p, u, (x, usr) => prof.getAsistenciaDia(x, usr))],
 };
 
 export default async function api(req, res) {
-  const p = { ...req.query, ...(req.body || {}) };
+  const action = req.method === "POST" ? req.body?.action || req.query?.action : req.query?.action;
   try {
-    const entrada = ACCIONES[p.action];
-    if (!entrada) throw new ApiError("Acción no válida: " + p.action, 400);
-    const [roles, fn] = entrada;
+    const entrada = ACCIONES[action];
+    if (!entrada) throw new ApiError("Acción no válida: " + action, 400);
+    const [roles, metodo, fn] = entrada;
+    if (req.method !== metodo) {
+      throw new ApiError(`Método no permitido para ${action}. Usa ${metodo}.`, 405);
+    }
+    const p = metodo === "POST" ? { ...(req.body || {}), action } : { ...(req.query || {}) };
+
     let user = null;
-    // Límite de intentos solo para el login: 5 fallos por usuario / 40 por IP -> bloqueo 15 min
-    const esLogin = p.action === "login_auto";
-    const kUser = `u|${req.ip}|${String(p.usuario ?? "").toLowerCase()}`;
+    const esLogin = action === "login_auto";
+    const esCambioClave = action === "cambiar_clave";
+    const usuarioNorm = String(p.usuario ?? "").trim().toLowerCase();
+    const kUser = `u|${req.ip}|${usuarioNorm}`;
+    const kUserGlobal = `ug|${usuarioNorm}`;
     const kIp = `ip|${req.ip}`;
-    if (esLogin) revisarBloqueo(kUser, kIp);
+    if (esLogin) revisarBloqueo(kUser, kUserGlobal, kIp);
+
     if (roles) {
-      user = usuarioDeRequest(req);
+      user = await usuarioDeRequest(req);
       exigirRol(user, roles);
     }
+
+    const kClave = esCambioClave && user ? `pwd|${req.ip}|${user.role}|${user.id}` : null;
+    if (kClave) revisarBloqueo(kClave);
+
     let r;
     try {
       r = await fn(p, user);
     } catch (err) {
       if (esLogin && err instanceof ApiError && err.message === auth.MAL) {
         registrarFallo(kUser, 5);
+        registrarFallo(kUserGlobal, 15);
         registrarFallo(kIp, 40);
+      }
+      if (kClave && err instanceof ApiError && err.message === auth.CLAVE_ACTUAL_MAL) {
+        registrarFallo(kClave, 5);
       }
       throw err;
     }
-    if (esLogin) limpiarFallos(kUser);
+
+    if (esLogin) {
+      limpiarFallos(kUser);
+      limpiarFallos(kUserGlobal);
+    }
+    if (kClave) limpiarFallos(kClave);
+
     if (r && r.pdf) {
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", `inline; filename="${r.nombre}"`);
@@ -89,6 +111,12 @@ export default async function api(req, res) {
   } catch (e) {
     const status = e instanceof ApiError ? e.status : 500;
     if (!(e instanceof ApiError)) console.error(e);
-    res.status(status === 200 ? 200 : status).json({ ok: false, error: e instanceof ApiError ? e.message : "Error del servidor: " + e.message });
+    const msg =
+      e instanceof ApiError
+        ? e.message
+        : esProduccion()
+          ? "Error interno del servidor."
+          : "Error del servidor: " + e.message;
+    res.status(status === 200 ? 200 : status).json({ ok: false, error: msg });
   }
 }

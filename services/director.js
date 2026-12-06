@@ -86,6 +86,7 @@ export async function dirGuardarCurso(p) {
 export async function dirProfCurso(p) {
   const pid = Number(p.profesor_id);
   if (!(await one("SELECT 1 x FROM profesores WHERE id=?", [pid]))) throw new ApiError("Profesor no existe.");
+  if (!["add", "remove"].includes(p.accion)) throw new ApiError("Acción de curso inválida.", 400);
   const nombre = str(p.curso);
   if (p.accion === "add") {
     if (!nombre) throw new ApiError("Escribe el nombre del curso.");
@@ -99,10 +100,11 @@ export async function dirProfCurso(p) {
   return { mensaje: "Cursos del profesor actualizados.", profesores: await profesoresLista() };
 }
 
-// Crea un profesor nuevo (usuario = correo). Clave inicial: profesor2026
+// Crea un profesor nuevo (usuario = correo). Clave inicial aleatoria segura
 export async function dirAgregarProfesor(p) {
   const nombre = str(p.nombre), email = str(p.email).toLowerCase();
   if (!nombre || !email) throw new ApiError("Completa el nombre y el correo.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError("El correo electrónico no es válido.");
   if (await one("SELECT 1 x FROM profesores WHERE usuario=? OR email=?", [email, email])) throw new ApiError("Ya existe un profesor con ese correo.");
   const lista = (v) => {
     if (Array.isArray(v)) return v;

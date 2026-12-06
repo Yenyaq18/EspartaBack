@@ -43,7 +43,10 @@ export function slug(s) {
     .replace(/[^a-z0-9]/g, "");
 }
 
+const TABLAS_CATALOGO = new Set(["bimestres", "salones", "cursos"]);
+
 export async function idDe(tabla, nombre, msg) {
+  if (!TABLAS_CATALOGO.has(tabla)) throw new ApiError("Tabla no permitida.", 400);
   const r = await one(`SELECT id FROM ${tabla} WHERE nombre = ?`, [nombre]);
   if (!r) throw new ApiError(msg);
   return r.id;
