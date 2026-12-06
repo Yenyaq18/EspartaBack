@@ -3,6 +3,7 @@ import cors from "cors";
 import apiRoutes from "./routes/api.js";
 import { securityHeaders } from "./middleware/security.js";
 import { esProduccion } from "./middleware/auth.js";
+import { probarConexion } from "./config/db.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -33,6 +34,18 @@ app.use(express.json({ limit: "256kb" }));
 app.use(express.urlencoded({ extended: true, limit: "256kb" }));
 
 app.get("/", (req, res) => res.json({ ok: true, mensaje: "API Academia funcionando" }));
+
+app.get("/health", async (req, res) => {
+  try {
+    const { faltantes } = await probarConexion();
+    if (faltantes.length) {
+      return res.status(503).json({ ok: false, db: "faltan_tablas" });
+    }
+    res.json({ ok: true, db: "conectada" });
+  } catch (err) {
+    res.status(503).json({ ok: false, db: "error", code: err.code || "DB_ERROR" });
+  }
+});
 
 // Único punto de entrada de la API:  /api?action=...
 app.get("/api", apiRoutes);

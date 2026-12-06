@@ -43,6 +43,7 @@ export async function probarConexion() {
         `ADVERTENCIA: Faltan tablas en la base '${process.env.DB_NAME || "academia"}': ${faltantes.join(", ")}. Importa base de datos/academiaEsparta.sql.`
       );
     }
+    return { faltantes };
   } finally {
     c.release();
   }
