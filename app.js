@@ -1,8 +1,9 @@
 import express from "express";
 import cors from "cors";
+import multer from "multer";
 import apiRoutes from "./routes/api.js";
 import { securityHeaders } from "./middleware/security.js";
-import { esProduccion } from "./middleware/auth.js";
+import { ApiError, esProduccion, usuarioDeRequest } from "./middleware/auth.js";
 import { probarConexion } from "./config/db.js";
 
 const app = express();
@@ -47,9 +48,34 @@ app.get("/health", async (req, res) => {
   }
 });
 
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+async function parsearMultipartSiAplica(req, res, next) {
+  if (!req.is("multipart/form-data")) return next();
+  try {
+    await usuarioDeRequest(req);
+  } catch (err) {
+    return res.status(err instanceof ApiError ? err.status : 401).json({
+      ok: false,
+      error: err instanceof ApiError ? err.message : "Debes iniciar sesión.",
+    });
+  }
+  upload.single("archivo")(req, res, (err) => {
+    if (!err) return next();
+    const msg =
+      err.code === "LIMIT_FILE_SIZE"
+        ? "El archivo supera el tamaño máximo permitido (25 MB)."
+        : "No se pudo procesar el archivo subido.";
+    return res.status(400).json({ ok: false, error: msg });
+  });
+}
+
 // Único punto de entrada de la API:  /api?action=...
 app.get("/api", apiRoutes);
-app.post("/api", apiRoutes);
+app.post("/api", parsearMultipartSiAplica, apiRoutes);
 
 app.use((req, res) => res.status(404).json({ ok: false, error: "Ruta no encontrada" }));
 

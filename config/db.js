@@ -29,6 +29,50 @@ export const pool = mysql.createPool({
 
 const TABLAS_REQUERIDAS = ["alumnos", "profesores", "direccion", "bimestres", "salones", "cursos"];
 
+const SQL_TABLAS_SISTEMA = [
+  `CREATE TABLE IF NOT EXISTS documentos_curso (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    curso_id INT NOT NULL,
+    nombre_archivo VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(120) NOT NULL DEFAULT 'application/pdf',
+    tamano_bytes INT NOT NULL,
+    contenido LONGBLOB NOT NULL,
+    subido_por_rol ENUM('admin','director') NOT NULL,
+    subido_por_id INT NOT NULL,
+    subido_por_nombre VARCHAR(120) NULL,
+    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_doc_curso (curso_id),
+    FOREIGN KEY (curso_id) REFERENCES cursos(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS copias_seguridad (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    etiqueta VARCHAR(150) NOT NULL,
+    creado_por VARCHAR(100) NULL,
+    tipo ENUM('manual','pre_restauracion') NOT NULL DEFAULT 'manual',
+    total_registros INT NOT NULL DEFAULT 0,
+    tamano_bytes INT NOT NULL DEFAULT 0,
+    resumen_json TEXT NULL,
+    contenido_gz LONGBLOB NOT NULL,
+    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+];
+
+let tablasSistemaPromesa = null;
+
+export async function asegurarTablasSistema() {
+  if (!tablasSistemaPromesa) {
+    tablasSistemaPromesa = (async () => {
+      for (const sql of SQL_TABLAS_SISTEMA) {
+        await pool.query(sql);
+      }
+    })().catch((err) => {
+      tablasSistemaPromesa = null;
+      throw err;
+    });
+  }
+  return tablasSistemaPromesa;
+}
+
 export async function probarConexion() {
   const c = await pool.getConnection();
   try {
@@ -42,6 +86,8 @@ export async function probarConexion() {
       console.warn(
         `ADVERTENCIA: Faltan tablas en la base '${process.env.DB_NAME || "academia"}': ${faltantes.join(", ")}. Importa base de datos/academiaEsparta.sql.`
       );
+    } else {
+      await asegurarTablasSistema();
     }
     return { faltantes };
   } finally {

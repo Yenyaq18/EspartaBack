@@ -4,6 +4,8 @@ import * as prof from "../services/profesor.js";
 import * as est from "../services/estudiante.js";
 import * as dir from "../services/director.js";
 import * as pdf from "../services/pdf.js";
+import * as docs from "../services/documentos.js";
+import * as backup from "../services/backup.js";
 import { revisarBloqueo, registrarFallo, limpiarFallos } from "../middleware/limiter.js";
 
 const PUB = null; // sin login
@@ -50,6 +52,19 @@ const ACCIONES = {
   pdf_informe: [TODOS, "GET", pdf.pdfInforme],
   pdf_registro: [PROF, "GET", (p, u) => pdf.pdfRegistro(p, u)],
   pdf_asistencia: [PROF, "GET", (p, u) => pdf.pdfAsistencia(p, u, (x, usr) => prof.getAsistenciaDia(x, usr))],
+
+  // --- documentos por curso (persistentes en BD) ---
+  listar_documentos: [TODOS, "GET", docs.listarDocumentos],
+  subir_documento: [PROF, "POST", docs.subirDocumento],
+  descargar_documento: [TODOS, "GET", docs.descargarDocumento],
+  eliminar_documento: [PROF, "POST", docs.eliminarDocumento],
+
+  // --- copias de seguridad (solo director) ---
+  dir_copias_listar: [DIR, "GET", () => backup.listarCopias()],
+  dir_copia_crear: [DIR, "POST", (p, u) => backup.crearCopia(p, u)],
+  dir_copia_descargar: [DIR, "GET", (p, u) => backup.descargarCopia(p, u)],
+  dir_copia_restaurar: [DIR, "POST", backup.restaurarCopia],
+  dir_copia_eliminar: [DIR, "POST", (p) => backup.eliminarCopia(p)],
 };
 
 export default async function api(req, res) {
@@ -82,7 +97,7 @@ export default async function api(req, res) {
 
     let r;
     try {
-      r = await fn(p, user);
+      r = await fn(p, user, req.file);
     } catch (err) {
       if (esLogin && err instanceof ApiError && err.message === auth.MAL) {
         registrarFallo(kUser, 5);
@@ -106,6 +121,13 @@ export default async function api(req, res) {
       res.setHeader("Content-Disposition", `inline; filename="${r.nombre}"`);
       res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
       return res.send(r.pdf);
+    }
+    if (r && r.archivo) {
+      res.setHeader("Content-Type", r.mime || "application/octet-stream");
+      const nombreSeguro = String(r.nombre || "archivo").replace(/["\r\n]/g, "_");
+      res.setHeader("Content-Disposition", `${r.inline ? "inline" : "attachment"}; filename="${nombreSeguro}"`);
+      res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+      return res.send(r.archivo);
     }
     res.json({ ok: true, ...r });
   } catch (e) {
