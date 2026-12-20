@@ -205,7 +205,11 @@ export async function agregarAlumno(p, user) {
   } finally {
     conn.release();
   }
-  return { mensaje: `Alumno agregado. Usuario: ${u} · Clave inicial: ${claveInicial} (anótala: no se vuelve a mostrar)`, usuario: u };
+  return {
+    mensaje: `Alumno agregado. Usuario: ${u} · Clave inicial: ${claveInicial} (anótala: no se vuelve a mostrar)`,
+    usuario: u,
+    clave_inicial: claveInicial,
+  };
 }
 
 // ---------- ASISTENCIA ----------

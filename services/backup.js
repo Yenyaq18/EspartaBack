@@ -19,6 +19,7 @@ const TABLAS_RESPALDO = [
   "notas",
   "asistencia",
   "documentos_curso",
+  "agenda_tareas",
 ];
 
 const TABLAS_OBLIGATORIAS = ["salones", "bimestres", "cursos", "profesores", "direccion", "alumnos"];
@@ -360,4 +361,41 @@ export async function eliminarCopia(p) {
   if (!row) throw new ApiError("Copia de seguridad no encontrada.", 404);
   await q("DELETE FROM copias_seguridad WHERE id = ?", [id]);
   return { mensaje: "Copia de seguridad eliminada." };
+}
+
+export async function iniciarNuevoAnio(p, user) {
+  await asegurarTablasSistema();
+  const limpiarDocs = ["1", "true", "si"].includes(str(p?.limpiar_documentos).toLowerCase());
+
+  await crearCopia(
+    { etiqueta: `Automática previa a nuevo año (${new Date().toLocaleDateString("es-PE")})` },
+    user,
+    "pre_restauracion"
+  );
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("DELETE FROM notas");
+    await conn.query("DELETE FROM evaluaciones");
+    await conn.query("DELETE FROM asistencia");
+    if (limpiarDocs) {
+      await conn.query("DELETE FROM documentos_curso");
+    }
+    const minBim = await one("SELECT MIN(id) min_id FROM bimestres", [], conn);
+    if (minBim?.min_id) {
+      await conn.query("UPDATE bimestres SET habilitado = CASE WHEN id = ? THEN 1 ELSE 0 END", [minBim.min_id]);
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+
+  return {
+    mensaje:
+      "Sistema reiniciado para el nuevo año académico (alumnos, profesores, cursos y salones conservados). Se guardó una copia automática del año anterior.",
+  };
 }

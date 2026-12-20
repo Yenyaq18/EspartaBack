@@ -55,6 +55,17 @@ const SQL_TABLAS_SISTEMA = [
     contenido_gz LONGBLOB NOT NULL,
     creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS agenda_tareas (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    usuario_rol ENUM('admin','director') NOT NULL,
+    usuario_id INT NOT NULL,
+    texto VARCHAR(300) NOT NULL,
+    fecha DATE NOT NULL,
+    prioridad ENUM('normal','alta') NOT NULL DEFAULT 'normal',
+    completada TINYINT(1) NOT NULL DEFAULT 0,
+    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_agenda_usuario (usuario_rol, usuario_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 let tablasSistemaPromesa = null;

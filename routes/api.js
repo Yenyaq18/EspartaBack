@@ -6,6 +6,7 @@ import * as dir from "../services/director.js";
 import * as pdf from "../services/pdf.js";
 import * as docs from "../services/documentos.js";
 import * as backup from "../services/backup.js";
+import * as agenda from "../services/agenda.js";
 import { revisarBloqueo, registrarFallo, limpiarFallos } from "../middleware/limiter.js";
 
 const PUB = null; // sin login
@@ -65,6 +66,13 @@ const ACCIONES = {
   dir_copia_descargar: [DIR, "GET", (p, u) => backup.descargarCopia(p, u)],
   dir_copia_restaurar: [DIR, "POST", backup.restaurarCopia],
   dir_copia_eliminar: [DIR, "POST", (p) => backup.eliminarCopia(p)],
+  dir_nuevo_anio: [DIR, "POST", (p, u) => backup.iniciarNuevoAnio(p, u)],
+
+  // --- agenda personal de tareas con alertas (profesor y director) ---
+  agenda_listar: [PROF, "GET", agenda.listarTareas],
+  agenda_crear: [PROF, "POST", agenda.crearTarea],
+  agenda_alternar: [PROF, "POST", agenda.alternarTarea],
+  agenda_eliminar: [PROF, "POST", agenda.eliminarTarea],
 };
 
 export default async function api(req, res) {
