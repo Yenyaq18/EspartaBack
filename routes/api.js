@@ -7,7 +7,7 @@ import * as pdf from "../services/pdf.js";
 import * as docs from "../services/documentos.js";
 import * as backup from "../services/backup.js";
 import * as agenda from "../services/agenda.js";
-import { revisarBloqueo, registrarFallo, limpiarFallos } from "../middleware/limiter.js";
+import { revisarBloqueo, registrarFallo, limpiarFallos, exigirLimiteTasa } from "../middleware/limiter.js";
 
 const PUB = null; // sin login
 const PROF = ["admin", "director"]; // profesor y director
@@ -64,6 +64,8 @@ const ACCIONES = {
   dir_copias_listar: [DIR, "GET", () => backup.listarCopias()],
   dir_copia_crear: [DIR, "POST", (p, u) => backup.crearCopia(p, u)],
   dir_copia_descargar: [DIR, "GET", (p, u) => backup.descargarCopia(p, u)],
+  dir_copia_consultar: [DIR, "GET", (p) => backup.consultarCopia(p)],
+  dir_copia_descargar_doc: [DIR, "GET", (p) => backup.descargarDocDeCopia(p)],
   dir_copia_restaurar: [DIR, "POST", backup.restaurarCopia],
   dir_copia_eliminar: [DIR, "POST", (p) => backup.eliminarCopia(p)],
   dir_nuevo_anio: [DIR, "POST", (p, u) => backup.iniciarNuevoAnio(p, u)],
@@ -75,9 +77,17 @@ const ACCIONES = {
   agenda_eliminar: [PROF, "POST", agenda.eliminarTarea],
 };
 
+const ACCIONES_PESADAS = new Set([
+  "dir_copia_crear",
+  "dir_copia_restaurar",
+  "dir_nuevo_anio",
+  "subir_documento",
+]);
+
 export default async function api(req, res) {
   const action = req.method === "POST" ? req.body?.action || req.query?.action : req.query?.action;
   try {
+    exigirLimiteTasa(`api|${req.ip}`, 240, 60 * 1000);
     const entrada = ACCIONES[action];
     if (!entrada) throw new ApiError("Acción no válida: " + action, 400);
     const [roles, metodo, fn] = entrada;
@@ -98,6 +108,11 @@ export default async function api(req, res) {
     if (roles) {
       user = await usuarioDeRequest(req);
       exigirRol(user, roles);
+    }
+
+    if (ACCIONES_PESADAS.has(action)) {
+      const idTasa = user ? `heavy|${user.role}|${user.id}` : `heavy|${req.ip}`;
+      exigirLimiteTasa(idTasa, 20, 60 * 1000, "Has realizado muchas operaciones seguidas. Espera un minuto.");
     }
 
     const kClave = esCambioClave && user ? `pwd|${req.ip}|${user.role}|${user.id}` : null;

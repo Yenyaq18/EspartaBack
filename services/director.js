@@ -54,12 +54,22 @@ export async function dirProfesores() {
 }
 
 export async function dirCursos() {
-  const cursos = [];
-  for (const c of await q("SELECT id, nombre, area, horas FROM cursos ORDER BY nombre")) {
-    const pf = await one("SELECT profesor_id FROM profesor_curso WHERE curso_id=? LIMIT 1", [c.id]);
-    cursos.push({ id: c.id, nombre: c.nombre, area: c.area, horas: c.horas, profesor_id: pf ? pf.profesor_id : null });
-  }
-  return { cursos };
+  const cursos = await q(
+    `SELECT c.id, c.nombre, c.area, c.horas, MIN(pc.profesor_id) profesor_id
+       FROM cursos c
+       LEFT JOIN profesor_curso pc ON pc.curso_id = c.id
+      GROUP BY c.id, c.nombre, c.area, c.horas
+      ORDER BY c.nombre`
+  );
+  return {
+    cursos: cursos.map((c) => ({
+      id: c.id,
+      nombre: c.nombre,
+      area: c.area,
+      horas: c.horas,
+      profesor_id: c.profesor_id || null,
+    })),
+  };
 }
 
 export async function dirGuardarCurso(p) {
@@ -136,12 +146,23 @@ export async function dirAgregarProfesor(p) {
 
 export async function dirResumen() {
   const act = await one("SELECT id FROM bimestres WHERE habilitado=1 ORDER BY id DESC LIMIT 1");
-  const prom = act
-    ? (await one("SELECT AVG(n.nota) p FROM notas n JOIN evaluaciones e ON e.id=n.evaluacion_id WHERE e.bimestre_id=? AND n.sin_nota=0", [act.id])).p
-    : null;
-  const c = async (t, w = "") => (await one(`SELECT COUNT(*) c FROM ${t} ${w}`)).c;
+  const promPromise = act
+    ? one("SELECT AVG(n.nota) p FROM notas n JOIN evaluaciones e ON e.id=n.evaluacion_id WHERE e.bimestre_id=? AND n.sin_nota=0", [act.id])
+    : Promise.resolve({ p: null });
+  const countsPromise = one(
+    `SELECT
+       (SELECT COUNT(*) FROM alumnos WHERE activo=1) alumnos,
+       (SELECT COUNT(*) FROM salones) aulas,
+       (SELECT COUNT(*) FROM profesores) profesores,
+       (SELECT COUNT(*) FROM cursos) cursos`
+  );
+  const [promRow, counts] = await Promise.all([promPromise, countsPromise]);
+  const prom = promRow?.p ?? null;
   return {
-    alumnos: await c("alumnos", "WHERE activo=1"), aulas: await c("salones"), profesores: await c("profesores"), cursos: await c("cursos"),
+    alumnos: Number(counts?.alumnos || 0),
+    aulas: Number(counts?.aulas || 0),
+    profesores: Number(counts?.profesores || 0),
+    cursos: Number(counts?.cursos || 0),
     promedio_general: prom === null ? null : Math.round(Number(prom) * 10) / 10,
   };
 }

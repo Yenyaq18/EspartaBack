@@ -24,6 +24,35 @@ const TABLAS_RESPALDO = [
 
 const TABLAS_OBLIGATORIAS = ["salones", "bimestres", "cursos", "profesores", "direccion", "alumnos"];
 
+const COLUMNAS_PERMITIDAS = {
+  ajustes: new Set(["clave", "valor"]),
+  salones: new Set(["id", "nombre"]),
+  bimestres: new Set(["id", "nombre", "habilitado", "fecha_inicio", "fecha_fin"]),
+  cursos: new Set(["id", "nombre", "area", "horas"]),
+  profesores: new Set(["id", "usuario", "clave_hash", "nombre_completo", "email"]),
+  direccion: new Set(["id", "usuario", "clave_hash", "nombre", "rol"]),
+  alumnos: new Set(["id", "nombre", "usuario", "clave_hash", "salon_id", "tutor", "activo"]),
+  profesor_curso: new Set(["profesor_id", "curso_id"]),
+  profesor_salon: new Set(["profesor_id", "salon_id"]),
+  matriculas: new Set(["alumno_id", "curso_id"]),
+  evaluaciones: new Set(["id", "bimestre_id", "salon_id", "curso_id", "tipo", "fecha", "orden"]),
+  notas: new Set(["id", "evaluacion_id", "alumno_id", "nota", "sin_nota"]),
+  asistencia: new Set(["id", "alumno_id", "fecha", "estado"]),
+  documentos_curso: new Set([
+    "id",
+    "curso_id",
+    "nombre_archivo",
+    "mime_type",
+    "tamano_bytes",
+    "contenido",
+    "subido_por_rol",
+    "subido_por_id",
+    "subido_por_nombre",
+    "creado_en",
+  ]),
+  agenda_tareas: new Set(["id", "usuario_rol", "usuario_id", "texto", "fecha", "prioridad", "completada", "creado_en"]),
+};
+
 function formatearFechaHoraSql(d) {
   const iso = d.toISOString();
   return `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
@@ -172,18 +201,34 @@ function mapCopia(r) {
 
 export async function listarCopias() {
   await asegurarTablasSistema();
-  const rows = await q(
-    `SELECT id, etiqueta, creado_por, tipo, total_registros, tamano_bytes, resumen_json,
-            DATE_FORMAT(creado_en, '%Y-%m-%d %H:%i:%s') creado_en
-       FROM copias_seguridad
-      ORDER BY creado_en DESC, id DESC`
-  );
+  const [rows, statsRow] = await Promise.all([
+    q(
+      `SELECT id, etiqueta, creado_por, tipo, total_registros, tamano_bytes, resumen_json,
+              DATE_FORMAT(creado_en, '%Y-%m-%d %H:%i:%s') creado_en
+         FROM copias_seguridad
+        ORDER BY creado_en DESC, id DESC`
+    ),
+    one(
+      `SELECT
+         (SELECT COUNT(*) FROM alumnos) alumnos,
+         (SELECT COUNT(*) FROM profesores) profesores,
+         (SELECT COUNT(*) FROM cursos) cursos,
+         (SELECT COUNT(*) FROM evaluaciones) evaluaciones,
+         (SELECT COUNT(*) FROM notas) notas,
+         (SELECT COUNT(*) FROM asistencia) asistencia,
+         (SELECT COUNT(*) FROM documentos_curso) documentos_curso`
+    ),
+  ]);
 
-  const estadisticas = {};
-  for (const t of ["alumnos", "profesores", "cursos", "evaluaciones", "notas", "asistencia", "documentos_curso"]) {
-    const r = await one(`SELECT COUNT(*) c FROM \`${t}\``);
-    estadisticas[t] = Number(r?.c || 0);
-  }
+  const estadisticas = {
+    alumnos: Number(statsRow?.alumnos || 0),
+    profesores: Number(statsRow?.profesores || 0),
+    cursos: Number(statsRow?.cursos || 0),
+    evaluaciones: Number(statsRow?.evaluaciones || 0),
+    notas: Number(statsRow?.notas || 0),
+    asistencia: Number(statsRow?.asistencia || 0),
+    documentos_curso: Number(statsRow?.documentos_curso || 0),
+  };
 
   return {
     copias: rows.map(mapCopia),
@@ -321,7 +366,9 @@ export async function restaurarCopia(p, user, file) {
       const filas = Array.isArray(payload.tablas[tabla]) ? payload.tablas[tabla] : [];
       if (!filas.length) continue;
 
-      const cols = Object.keys(filas[0]);
+      const permitidas = COLUMNAS_PERMITIDAS[tabla];
+      const cols = Object.keys(filas[0]).filter((c) => permitidas?.has(c));
+      if (!cols.length) continue;
       const colsSql = cols.map((c) => `\`${c}\``).join(", ");
       const placeholders = `(${cols.map(() => "?").join(", ")})`;
       const loteSize = tabla === "documentos_curso" ? 1 : 200;
@@ -397,5 +444,157 @@ export async function iniciarNuevoAnio(p, user) {
   return {
     mensaje:
       "Sistema reiniciado para el nuevo año académico (alumnos, profesores, cursos y salones conservados). Se guardó una copia automática del año anterior.",
+  };
+}
+
+async function cargarCopiaParaConsulta(idParam) {
+  const idStr = str(idParam);
+  let row;
+  if (!idStr || idStr === "anterior") {
+    row =
+      (await one(
+        `SELECT id, etiqueta, creado_por, tipo, total_registros, tamano_bytes, resumen_json,
+                DATE_FORMAT(creado_en, '%Y-%m-%d %H:%i:%s') creado_en, contenido_gz
+           FROM copias_seguridad
+          WHERE etiqueta LIKE '%nuevo año%' OR tipo = 'pre_restauracion'
+          ORDER BY creado_en DESC, id DESC LIMIT 1`
+      )) ||
+      (await one(
+        `SELECT id, etiqueta, creado_por, tipo, total_registros, tamano_bytes, resumen_json,
+                DATE_FORMAT(creado_en, '%Y-%m-%d %H:%i:%s') creado_en, contenido_gz
+           FROM copias_seguridad
+          ORDER BY creado_en DESC, id DESC LIMIT 1`
+      ));
+    if (!row) {
+      throw new ApiError("Aún no hay copias de seguridad ni cierres de año guardados para consultar.", 404);
+    }
+  } else {
+    const id = Number(idStr);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError("Identificador de copia inválido.", 400);
+    row = await one(
+      `SELECT id, etiqueta, creado_por, tipo, total_registros, tamano_bytes, resumen_json,
+              DATE_FORMAT(creado_en, '%Y-%m-%d %H:%i:%s') creado_en, contenido_gz
+         FROM copias_seguridad WHERE id = ?`,
+      [id]
+    );
+    if (!row) throw new ApiError("Copia de seguridad no encontrada.", 404);
+  }
+  const snapshot = JSON.parse(zlib.gunzipSync(row.contenido_gz).toString("utf8"));
+  return { meta: mapCopia(row), snapshot };
+}
+
+export async function consultarCopia(p) {
+  await asegurarTablasSistema();
+  const { meta, snapshot } = await cargarCopiaParaConsulta(p.id);
+  const t = snapshot.tablas || {};
+
+  const salonesById = new Map((t.salones || []).map((s) => [s.id, s.nombre]));
+  const cursosById = new Map((t.cursos || []).map((c) => [c.id, c.nombre]));
+  const bimsById = new Map((t.bimestres || []).map((b) => [b.id, b.nombre]));
+  const alumnosList = (t.alumnos || []).map((a) => ({
+    id: a.id,
+    nombre: a.nombre,
+    usuario: a.usuario,
+    salon: salonesById.get(a.salon_id) || "—",
+    tutor: a.tutor || "",
+    activo: Boolean(a.activo),
+  }));
+  const alumnosById = new Map(alumnosList.map((a) => [a.id, a]));
+
+  // Construir vista de notas por (bimestre, salon, curso, alumno)
+  const evalsById = new Map((t.evaluaciones || []).map((e) => [e.id, e]));
+  const notasPorGrupo = new Map();
+  for (const n of t.notas || []) {
+    const ev = evalsById.get(n.evaluacion_id);
+    const al = alumnosById.get(n.alumno_id);
+    if (!ev || !al) continue;
+    const bimNombre = bimsById.get(ev.bimestre_id) || `BIM ${ev.bimestre_id}`;
+    const salNombre = salonesById.get(ev.salon_id) || al.salon;
+    const curNombre = cursosById.get(ev.curso_id) || `Curso ${ev.curso_id}`;
+    const key = `${bimNombre}||${salNombre}||${curNombre}||${al.id}`;
+    if (!notasPorGrupo.has(key)) {
+      notasPorGrupo.set(key, {
+        bimestre: bimNombre,
+        salon: salNombre,
+        curso: curNombre,
+        alumno: al.nombre,
+        valores: [],
+        evaluaciones: [],
+      });
+    }
+    const g = notasPorGrupo.get(key);
+    const valTexto = n.sin_nota ? "S.N." : n.nota === null || n.nota === undefined ? "" : String(n.nota);
+    g.evaluaciones.push({
+      tipo: ev.tipo,
+      fecha: String(ev.fecha || "").slice(0, 10),
+      nota: valTexto,
+    });
+    if (!n.sin_nota && n.nota !== null && n.nota !== undefined && Number.isFinite(Number(n.nota))) {
+      g.valores.push(Number(n.nota));
+    }
+  }
+
+  const notasResumen = Array.from(notasPorGrupo.values())
+    .map((g) => ({
+      bimestre: g.bimestre,
+      salon: g.salon,
+      curso: g.curso,
+      alumno: g.alumno,
+      promedio: g.valores.length ? Number((g.valores.reduce((a, b) => a + b, 0) / g.valores.length).toFixed(1)) : null,
+      evaluaciones: g.evaluaciones,
+    }))
+    .sort((a, b) => a.bimestre.localeCompare(b.bimestre) || a.salon.localeCompare(b.salon) || a.curso.localeCompare(b.curso) || a.alumno.localeCompare(b.alumno));
+
+  // Resumen de asistencia por alumno
+  const asistMap = new Map();
+  for (const al of alumnosList) {
+    asistMap.set(al.id, { alumno: al.nombre, salon: al.salon, P: 0, T: 0, A: 0, total: 0 });
+  }
+  for (const r of t.asistencia || []) {
+    const item = asistMap.get(r.alumno_id);
+    if (!item) continue;
+    if (r.estado === "P" || r.estado === "T" || r.estado === "A") {
+      item[r.estado]++;
+      item.total++;
+    }
+  }
+  const asistenciaResumen = Array.from(asistMap.values()).sort((a, b) => a.salon.localeCompare(b.salon) || a.alumno.localeCompare(b.alumno));
+
+  // Documentos sin blob binario
+  const documentos = (t.documentos_curso || []).map((d) => ({
+    id: d.id,
+    curso: cursosById.get(d.curso_id) || `Curso ${d.curso_id}`,
+    nombre: d.nombre_archivo,
+    tamano_bytes: Number(d.tamano_bytes || 0),
+    subido_por: d.subido_por_nombre || d.subido_por_rol || "",
+    creado_en: d.creado_en || "",
+  }));
+
+  return {
+    copia: meta,
+    bimestres: (t.bimestres || []).map((b) => b.nombre),
+    salones: (t.salones || []).map((s) => s.nombre),
+    cursos: (t.cursos || []).map((c) => ({ id: c.id, nombre: c.nombre, area: c.area, horas: c.horas })),
+    alumnos: alumnosList.sort((a, b) => a.salon.localeCompare(b.salon) || a.nombre.localeCompare(b.nombre)),
+    notasResumen,
+    asistenciaResumen,
+    documentos,
+  };
+}
+
+export async function descargarDocDeCopia(p) {
+  await asegurarTablasSistema();
+  const docId = Number(p.doc_id);
+  if (!Number.isInteger(docId) || docId <= 0) throw new ApiError("Documento inválido.", 400);
+  const { snapshot } = await cargarCopiaParaConsulta(p.id);
+  const doc = (snapshot.tablas?.documentos_curso || []).find((d) => Number(d.id) === docId);
+  if (!doc) throw new ApiError("Documento no encontrado en esa copia.", 404);
+  const buf = deserializarValor(doc.contenido);
+  if (!Buffer.isBuffer(buf)) throw new ApiError("El documento no contiene datos descargables.", 400);
+  return {
+    archivo: buf,
+    mime: doc.mime_type || "application/pdf",
+    nombre: doc.nombre_archivo || "documento.pdf",
+    inline: false,
   };
 }

@@ -29,7 +29,23 @@ export function registrarFallo(clave, maximo) {
 
 export const limpiarFallos = (clave) => registro.delete(clave);
 
+const tasaPorVentana = new Map();
+
+// Límite por minuto para proteger la API y operaciones pesadas (backups/subidas) contra abuso
+export function exigirLimiteTasa(clave, maximo, ventanaMs = 60 * 1000, msg = "Demasiadas solicitudes. Espera un momento.") {
+  const ahora = Date.now();
+  const e = tasaPorVentana.get(clave);
+  if (!e || ahora - e.inicio > ventanaMs) {
+    tasaPorVentana.set(clave, { n: 1, inicio: ahora });
+    return;
+  }
+  e.n++;
+  if (e.n > maximo) throw new ApiError(msg, 429);
+}
+
 // Limpieza periódica para no acumular memoria
 setInterval(() => {
-  for (const [k, e] of registro) if (Date.now() - e.inicio > VENTANA && e.bloqueadoHasta < Date.now()) registro.delete(k);
+  const ahora = Date.now();
+  for (const [k, e] of registro) if (ahora - e.inicio > VENTANA && e.bloqueadoHasta < ahora) registro.delete(k);
+  for (const [k, e] of tasaPorVentana) if (ahora - e.inicio > 5 * 60 * 1000) tasaPorVentana.delete(k);
 }, 10 * 60 * 1000).unref();

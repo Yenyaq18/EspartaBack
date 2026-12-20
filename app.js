@@ -1,8 +1,9 @@
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import multer from "multer";
 import apiRoutes from "./routes/api.js";
-import { securityHeaders } from "./middleware/security.js";
+import { securityHeaders, noStoreHeaders } from "./middleware/security.js";
 import { ApiError, esProduccion, usuarioDeRequest } from "./middleware/auth.js";
 import { probarConexion } from "./config/db.js";
 
@@ -10,6 +11,7 @@ const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1); // Render pone un proxy delante: así req.ip es la IP real
 app.use(securityHeaders);
+app.use(compression());
 
 const normalizarOrigen = (o) => String(o || "").trim().replace(/\/+$/, "");
 const origenPorDefecto = esProduccion() ? "https://esparta.onrender.com" : "http://localhost:5173";
@@ -74,8 +76,8 @@ async function parsearMultipartSiAplica(req, res, next) {
 }
 
 // Único punto de entrada de la API:  /api?action=...
-app.get("/api", apiRoutes);
-app.post("/api", parsearMultipartSiAplica, apiRoutes);
+app.get("/api", noStoreHeaders, apiRoutes);
+app.post("/api", noStoreHeaders, parsearMultipartSiAplica, apiRoutes);
 
 app.use((req, res) => res.status(404).json({ ok: false, error: "Ruta no encontrada" }));
 

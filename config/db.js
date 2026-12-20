@@ -23,6 +23,9 @@ export const pool = mysql.createPool({
   charset: "utf8mb4",
   waitForConnections: true,
   connectionLimit: 10,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
+  connectTimeout: 10000,
   decimalNumbers: true, // DECIMAL llega como número, no como texto
   dateStrings: true, // DATE llega como "2026-10-20" (sin problemas de zona horaria)
 });
