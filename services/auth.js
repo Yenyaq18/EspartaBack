@@ -18,7 +18,7 @@ export async function cursosYSalonesDe(profesorId) {
 }
 
 export async function login(p) {
-  const u = await one("SELECT * FROM profesores WHERE usuario = ?", [str(p.profesor)]);
+  const u = await one("SELECT * FROM profesores WHERE usuario = ? AND activo = 1", [str(p.profesor)]);
   if (!u || !verificar(p.clave, u.clave_hash)) throw new ApiError(MAL);
   const token = firmar({ role: "admin", id: u.id, usuario: u.usuario }, u.clave_hash);
   return { role: "admin", profesor: u.usuario, token, ...(await cursosYSalonesDe(u.id)) };

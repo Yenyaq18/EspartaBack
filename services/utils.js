@@ -1,5 +1,5 @@
 import { ApiError } from "../middleware/auth.js";
-import { q, one, col } from "../config/db.js";
+import { asegurarTablasSistema, q, one, col } from "../config/db.js";
 
 export const mayus = (s) => String(s ?? "").toUpperCase();
 export const str = (v) => String(v ?? "").trim();
@@ -118,9 +118,11 @@ export function estadoBimestre(b) {
   return b.fecha_fin < new Date().toISOString().slice(0, 10) ? "Cerrado" : "Pendiente";
 }
 
-export async function profesoresLista() {
+export async function profesoresLista(soloActivos = false) {
+  await asegurarTablasSistema();
+  const where = soloActivos ? "WHERE activo = 1" : "";
   const out = [];
-  for (const p of await q("SELECT id, usuario, nombre_completo, email FROM profesores ORDER BY usuario")) {
+  for (const p of await q(`SELECT id, usuario, nombre_completo, email, activo FROM profesores ${where} ORDER BY activo DESC, usuario`)) {
     const cursos = await col(
       "SELECT c.nombre FROM profesor_curso pc JOIN cursos c ON c.id=pc.curso_id WHERE pc.profesor_id=? ORDER BY c.nombre",
       [p.id]
@@ -132,6 +134,7 @@ export async function profesoresLista() {
     const nombre =
       p.nombre_completo ||
       p.usuario.replace(/_/g, " ").toLowerCase().replace(/(^|\s)\S/g, (l) => l.toUpperCase());
+    const activo = p.activo === undefined ? true : Boolean(p.activo);
     out.push({
       id: p.id,
       usuario: p.usuario,
@@ -140,8 +143,10 @@ export async function profesoresLista() {
       iniciales: nombre.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join(""),
       curso: cursos[0] || "Sin asignar",
       cursos,
+      salones: aulas,
       aula: aulas.join(", "),
-      estado: "Activo",
+      activo,
+      estado: activo ? "Activo" : "Inactivo",
     });
   }
   return out;

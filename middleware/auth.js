@@ -67,7 +67,7 @@ export async function usuarioDeRequest(req) {
 
   const consultas = {
     estudiante: "SELECT clave_hash, activo FROM alumnos WHERE id = ?",
-    admin: "SELECT clave_hash, 1 activo FROM profesores WHERE id = ?",
+    admin: "SELECT clave_hash, activo FROM profesores WHERE id = ?",
     director: "SELECT clave_hash, 1 activo FROM direccion WHERE id = ?",
   };
   const sql = consultas[user.role];

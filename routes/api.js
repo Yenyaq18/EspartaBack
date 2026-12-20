@@ -29,6 +29,11 @@ const ACCIONES = {
   guardar_notas: [PROF, "POST", prof.guardarNotas],
   editar_nota: [PROF, "POST", prof.editarNota],
   agregar_alumno: [PROF, "POST", (p, u) => prof.agregarAlumno(p, u)],
+  detalle_alumno: [PROF, "GET", (p, u) => prof.detalleAlumno(p, u)],
+  get_alumnos_inactivos: [PROF, "GET", (_p, u) => prof.getAlumnosInactivos(u)],
+  editar_alumno: [PROF, "POST", (p, u) => prof.editarAlumno(p, u)],
+  eliminar_alumno: [PROF, "POST", (p, u) => prof.eliminarAlumno(p, u)],
+  restaurar_alumno: [PROF, "POST", (p, u) => prof.restaurarAlumno(p, u)],
   get_asistencia_dia: [PROF, "GET", (p, u) => prof.getAsistenciaDia(p, u)],
   guardar_asistencia: [PROF, "POST", (p, u) => prof.guardarAsistencia(p, u)],
 
@@ -46,6 +51,9 @@ const ACCIONES = {
   dir_guardar_curso: [DIR, "POST", (p) => dir.dirGuardarCurso(p)],
   dir_prof_curso: [DIR, "POST", (p) => dir.dirProfCurso(p)],
   dir_agregar_profesor: [DIR, "POST", (p) => dir.dirAgregarProfesor(p)],
+  dir_editar_profesor: [DIR, "POST", (p) => dir.dirEditarProfesor(p)],
+  dir_eliminar_profesor: [DIR, "POST", (p) => dir.dirEliminarProfesor(p)],
+  dir_restaurar_profesor: [DIR, "POST", (p) => dir.dirRestaurarProfesor(p)],
   dir_resumen: [DIR, "GET", () => dir.dirResumen()],
   dir_promedios: [DIR, "GET", () => dir.dirPromedios()],
 

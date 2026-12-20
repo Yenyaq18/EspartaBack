@@ -79,6 +79,13 @@ export async function asegurarTablasSistema() {
       for (const sql of SQL_TABLAS_SISTEMA) {
         await pool.query(sql);
       }
+      const [colActivo] = await pool.query(
+        `SELECT 1 x FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profesores' AND COLUMN_NAME = 'activo'`
+      );
+      if (!colActivo.length) {
+        await pool.query("ALTER TABLE profesores ADD COLUMN activo TINYINT(1) NOT NULL DEFAULT 1");
+      }
     })().catch((err) => {
       tablasSistemaPromesa = null;
       throw err;

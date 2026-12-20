@@ -212,6 +212,118 @@ export async function agregarAlumno(p, user) {
   };
 }
 
+async function resolverAlumnoConPermiso(p, user) {
+  let row;
+  if (p.id && Number(p.id) > 0) {
+    row = await one(
+      "SELECT a.id, a.nombre, a.usuario, a.salon_id, s.nombre salon, a.tutor, a.activo FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.id=?",
+      [Number(p.id)]
+    );
+  } else {
+    const nombre = str(p.alumno);
+    const salon = str(p.salon);
+    row = salon
+      ? await one(
+          "SELECT a.id, a.nombre, a.usuario, a.salon_id, s.nombre salon, a.tutor, a.activo FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.nombre=? AND s.nombre=?",
+          [nombre, salon]
+        )
+      : await one(
+          "SELECT a.id, a.nombre, a.usuario, a.salon_id, s.nombre salon, a.tutor, a.activo FROM alumnos a JOIN salones s ON s.id=a.salon_id WHERE a.nombre=?",
+          [nombre]
+        );
+  }
+  if (!row) throw new ApiError("Alumno no encontrado.", 404);
+  if (user?.role === "admin") await exigirSalon(user, row.salon_id);
+  return row;
+}
+
+export async function detalleAlumno(p, user) {
+  const al = await resolverAlumnoConPermiso(p, user);
+  const cursos = await col(
+    "SELECT c.nombre FROM matriculas m JOIN cursos c ON c.id=m.curso_id WHERE m.alumno_id=? ORDER BY c.nombre",
+    [al.id]
+  );
+  return {
+    alumno: {
+      id: al.id,
+      codigo: "AL-" + String(al.id).padStart(3, "0"),
+      nombre: al.nombre,
+      usuario: al.usuario,
+      salon: al.salon,
+      tutor: al.tutor || "",
+      activo: Boolean(al.activo),
+      cursos,
+    },
+  };
+}
+
+export async function getAlumnosInactivos(user) {
+  const args = [];
+  let where = "a.activo = 0";
+  if (user?.role === "admin") {
+    where += " AND a.salon_id IN (SELECT salon_id FROM profesor_salon WHERE profesor_id=?)";
+    args.push(user.id);
+  }
+  const alumnos = await q(
+    `SELECT a.id, a.nombre, a.usuario, s.nombre salon, a.tutor
+       FROM alumnos a JOIN salones s ON s.id=a.salon_id
+      WHERE ${where} ORDER BY s.nombre, a.nombre`,
+    args
+  );
+  return { alumnos };
+}
+
+export async function editarAlumno(p, user) {
+  const al = await resolverAlumnoConPermiso(p, user);
+  const nuevoNombre = mayus(str(p.nuevo_nombre || p.nombre || al.nombre)).replace(/\s+/g, " ");
+  const nuevoSalonNombre = mayus(str(p.nuevo_salon || p.salon || al.salon));
+  const nuevoTutor = p.tutor !== undefined ? mayus(str(p.tutor)) : al.tutor;
+  if (!nuevoNombre || !nuevoSalonNombre) throw new ApiError("Nombre y salón son obligatorios.");
+
+  const nuevoSalId = await idDe("salones", nuevoSalonNombre, "El salón no existe.");
+  if (user?.role === "admin" && nuevoSalId !== al.salon_id) {
+    await exigirSalon(user, nuevoSalId);
+  }
+  const dup = await one("SELECT id FROM alumnos WHERE nombre=? AND id<>?", [nuevoNombre, al.id]);
+  if (dup) throw new ApiError("Ya existe otro alumno con ese nombre.");
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("UPDATE alumnos SET nombre=?, salon_id=?, tutor=? WHERE id=?", [
+      nuevoNombre,
+      nuevoSalId,
+      nuevoTutor || null,
+      al.id,
+    ]);
+    if (nuevoSalId !== al.salon_id) {
+      await conn.query(
+        "INSERT IGNORE INTO matriculas(alumno_id,curso_id) SELECT DISTINCT ?, m.curso_id FROM matriculas m JOIN alumnos a ON a.id=m.alumno_id WHERE a.salon_id=?",
+        [al.id, nuevoSalId]
+      );
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: `Alumno "${nuevoNombre}" actualizado correctamente.` };
+}
+
+export async function eliminarAlumno(p, user) {
+  const al = await resolverAlumnoConPermiso(p, user);
+  await q("UPDATE alumnos SET activo = 0 WHERE id = ?", [al.id]);
+  return { mensaje: `Alumno "${al.nombre}" desactivado (puedes restaurarlo cuando quieras).` };
+}
+
+export async function restaurarAlumno(p, user) {
+  const al = await resolverAlumnoConPermiso(p, user);
+  await q("UPDATE alumnos SET activo = 1 WHERE id = ?", [al.id]);
+  return { mensaje: `Alumno "${al.nombre}" restaurado correctamente.` };
+}
+
 // ---------- ASISTENCIA ----------
 export async function getAsistenciaDia(p, user) {
   const fecha = parseFecha(p.fecha);

@@ -29,7 +29,7 @@ const COLUMNAS_PERMITIDAS = {
   salones: new Set(["id", "nombre"]),
   bimestres: new Set(["id", "nombre", "habilitado", "fecha_inicio", "fecha_fin"]),
   cursos: new Set(["id", "nombre", "area", "horas"]),
-  profesores: new Set(["id", "usuario", "clave_hash", "nombre_completo", "email"]),
+  profesores: new Set(["id", "usuario", "clave_hash", "nombre_completo", "email", "activo"]),
   direccion: new Set(["id", "usuario", "clave_hash", "nombre", "rol"]),
   alumnos: new Set(["id", "nombre", "usuario", "clave_hash", "salon_id", "tutor", "activo"]),
   profesor_curso: new Set(["profesor_id", "curso_id"]),

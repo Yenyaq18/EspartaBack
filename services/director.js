@@ -1,4 +1,4 @@
-import { pool, q, one, col } from "../config/db.js";
+import { pool, q, one, col, asegurarTablasSistema } from "../config/db.js";
 import { ApiError } from "../middleware/auth.js";
 import { hashClave } from "./auth.js";
 import { generarClave, validarClave } from "./seguridad.js";
@@ -27,26 +27,32 @@ export async function setBimestre(p) {
 
 export async function dirAulas() {
   const aulas = {};
+  const inactivos = [];
   for (const s of await col("SELECT nombre FROM salones ORDER BY nombre")) aulas[s] = [];
   for (const x of await q(
-    `SELECT a.id, a.nombre, s.nombre salon,
+    `SELECT a.id, a.nombre, a.usuario, a.tutor, a.activo, s.nombre salon,
             GROUP_CONCAT(DISTINCT c.nombre ORDER BY c.nombre SEPARATOR ', ') cursos
        FROM alumnos a
        JOIN salones s ON s.id=a.salon_id
        LEFT JOIN matriculas m ON m.alumno_id=a.id
        LEFT JOIN cursos c ON c.id=m.curso_id
-      WHERE a.activo=1
-      GROUP BY a.id, a.nombre, s.nombre
+      GROUP BY a.id, a.nombre, a.usuario, a.tutor, a.activo, s.nombre
       ORDER BY s.nombre, a.nombre`
-  ))
-    aulas[x.salon].push({
+  )) {
+    const item = {
       id: x.id,
       nombre: x.nombre,
+      usuario: x.usuario,
+      tutor: x.tutor || "",
       codigo: "AL-" + String(x.id).padStart(3, "0"),
       aula: x.salon,
+      activo: Boolean(x.activo),
       cursos: x.cursos ? x.cursos.split(", ").filter(Boolean) : [],
-    });
-  return { aulas };
+    };
+    if (x.activo) aulas[x.salon].push(item);
+    else inactivos.push(item);
+  }
+  return { aulas, inactivos };
 }
 
 export async function dirProfesores() {
@@ -144,7 +150,100 @@ export async function dirAgregarProfesor(p) {
   return { mensaje: `Profesor creado. Usuario: ${email} · Clave inicial: ${clave} (anótala: no se vuelve a mostrar)`, profesores: await profesoresLista() };
 }
 
+export async function dirEditarProfesor(p) {
+  await asegurarTablasSistema();
+  const pid = Number(p.profesor_id || p.id);
+  const actual = await one("SELECT id, usuario, nombre_completo, email FROM profesores WHERE id=?", [pid]);
+  if (!actual) throw new ApiError("Profesor no existe.", 404);
+
+  const nombre = str(p.nombre) || actual.nombre_completo || actual.usuario;
+  const emailRaw = str(p.email).toLowerCase();
+  const email = emailRaw || actual.email || "";
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ApiError("El correo electrónico no es válido.");
+  }
+  const nuevoUsuario = email || actual.usuario;
+  if (nuevoUsuario !== actual.usuario) {
+    const dup = await one("SELECT 1 x FROM profesores WHERE (usuario=? OR email=?) AND id<>?", [
+      nuevoUsuario,
+      nuevoUsuario,
+      pid,
+    ]);
+    if (dup) throw new ApiError("Ya existe otro profesor con ese correo.");
+  }
+
+  const lista = (v) => {
+    if (v === undefined || v === null) return null;
+    if (Array.isArray(v)) return v;
+    try {
+      const j = JSON.parse(v);
+      return Array.isArray(j) ? j : [String(j)];
+    } catch {
+      return str(v) ? str(v).split(",").map(str).filter(Boolean) : [];
+    }
+  };
+  const aulas = lista(p.aula ?? p.salones);
+  const cursos = lista(p.cursos);
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("UPDATE profesores SET usuario=?, nombre_completo=?, email=? WHERE id=?", [
+      nuevoUsuario,
+      nombre,
+      email || null,
+      pid,
+    ]);
+    if (aulas !== null) {
+      await conn.query("DELETE FROM profesor_salon WHERE profesor_id=?", [pid]);
+      for (const a of aulas) {
+        const s = await one("SELECT id FROM salones WHERE nombre=?", [a], conn);
+        if (s) await conn.query("INSERT IGNORE INTO profesor_salon(profesor_id,salon_id) VALUES(?,?)", [pid, s.id]);
+      }
+    }
+    if (cursos !== null) {
+      await conn.query("DELETE FROM profesor_curso WHERE profesor_id=?", [pid]);
+      for (const c of cursos) {
+        const cu = await one("SELECT id FROM cursos WHERE nombre=?", [c], conn);
+        if (cu) await conn.query("INSERT IGNORE INTO profesor_curso(profesor_id,curso_id) VALUES(?,?)", [pid, cu.id]);
+      }
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { mensaje: "Profesor actualizado correctamente.", profesores: await profesoresLista() };
+}
+
+export async function dirEliminarProfesor(p) {
+  await asegurarTablasSistema();
+  const pid = Number(p.profesor_id || p.id);
+  const prof = await one("SELECT id, nombre_completo, usuario FROM profesores WHERE id=?", [pid]);
+  if (!prof) throw new ApiError("Profesor no existe.", 404);
+  await q("UPDATE profesores SET activo = 0 WHERE id = ?", [pid]);
+  return {
+    mensaje: `Profesor "${prof.nombre_completo || prof.usuario}" desactivado (puedes restaurarlo cuando quieras).`,
+    profesores: await profesoresLista(),
+  };
+}
+
+export async function dirRestaurarProfesor(p) {
+  await asegurarTablasSistema();
+  const pid = Number(p.profesor_id || p.id);
+  const prof = await one("SELECT id, nombre_completo, usuario FROM profesores WHERE id=?", [pid]);
+  if (!prof) throw new ApiError("Profesor no existe.", 404);
+  await q("UPDATE profesores SET activo = 1 WHERE id = ?", [pid]);
+  return {
+    mensaje: `Profesor "${prof.nombre_completo || prof.usuario}" restaurado correctamente.`,
+    profesores: await profesoresLista(),
+  };
+}
+
 export async function dirResumen() {
+  await asegurarTablasSistema();
   const act = await one("SELECT id FROM bimestres WHERE habilitado=1 ORDER BY id DESC LIMIT 1");
   const promPromise = act
     ? one("SELECT AVG(n.nota) p FROM notas n JOIN evaluaciones e ON e.id=n.evaluacion_id WHERE e.bimestre_id=? AND n.sin_nota=0", [act.id])
@@ -153,7 +252,7 @@ export async function dirResumen() {
     `SELECT
        (SELECT COUNT(*) FROM alumnos WHERE activo=1) alumnos,
        (SELECT COUNT(*) FROM salones) aulas,
-       (SELECT COUNT(*) FROM profesores) profesores,
+       (SELECT COUNT(*) FROM profesores WHERE activo=1) profesores,
        (SELECT COUNT(*) FROM cursos) cursos`
   );
   const [promRow, counts] = await Promise.all([promPromise, countsPromise]);
